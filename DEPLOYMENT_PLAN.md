@@ -1,108 +1,111 @@
-# Cloud Deployment Plan (Free Tier) — Agentic Tracking System
+# Cloud Deployment Plan (GCP Free Tier) — Agentic Tracking System
 
-This document serves as the phased reference roadmap for deploying the **Agentic Tracking System (ATS)** to the cloud using **free-tier resources only**, while gaining hands-on cloud engineering and DevOps experience.
+This document is the phased reference roadmap for deploying the **Agentic Tracking System (ATS)** to **Google Cloud Platform (GCP)** using **Always Free quotas** (plus the optional 90-day / $300 trial credit for experimentation).
 
 ---
 
-## Architecture Overview & Free-Tier Options
+## Selected Architecture (GCP Cloud-Native Free Tier)
 
-The system consists of:
-- **Frontend**: React + Vite SPA (`dashboard/`)
-- **Backend**: FastAPI REST API + `smolagents` multi-agent system + `EventSchedulerService` (`api/`, `agents/`, `utils/`)
-- **Data Layer**: File-based repositories in `data/` (`JSON`, `JSONL`, `CSV`, `ICS`)
+| Layer | GCP Service | Always Free Quota | Role in ATS |
+| :--- | :--- | :--- | :--- |
+| **Frontend (`dashboard/`)** | **Firebase Hosting** | 10 GB storage, 360 MB/day transfer, free HTTPS | Serves the built React + Vite SPA globally with SPA rewrites. |
+| **Backend (`api/` + `agents/`)** | **Cloud Run** | 2M requests, 180k vCPU-sec, 360k GiB-sec / month | Runs the FastAPI + `smolagents` Docker container (1–2 GB RAM, up to 60-min timeout, scales to zero when idle). |
+| **Data (`data/`)** | **Cloud Storage (GCS)** via **Cloud Run Volume Mount (GCS FUSE)** | 5 GB Standard storage (US regions) | Mounts a GCS bucket directly to `/app/data` so existing `JsonRepository` / `CsvRepository` / `IcsRepository` code persists across cold starts with zero rewrite. |
+| **Scheduler** | **Cloud Scheduler** | 3 jobs / month free | Triggers the backend pipeline on a schedule (replaces the in-process `EventSchedulerService` loop when scaled to zero). |
+| **Secrets** | **Secret Manager** | 6 active secret versions free | Injects `RENNES_API_KEY` / `GEMINI_API_KEY` into Cloud Run at runtime. |
+| **Container Images** | **Artifact Registry** | 0.5 GB storage free | Stores backend Docker images (with cleanup policy keeping latest 1–2 tags). |
 
-### Target Platform Options (Free Tier)
-| Track | Frontend | Backend | Pros | Cons |
-| :--- | :--- | :--- | :--- | :--- |
-| **Track A: Split PaaS (No Credit Card)** | Vercel or Cloudflare Pages | Hugging Face Spaces (Docker, 2 vCPU / 16GB RAM) or Render Free | Fast setup, Git auto-deploy, zero cost risk | Ephemeral disk on restarts; Render free tier has 512MB RAM & 15m idle sleep |
-| **Track B: Cloud VM (DevOps Focus)** | Nginx on VM (or Vercel) | Oracle Cloud Always Free ARM VM (or AWS EC2 Free Tier) | Persistent disk for `data/`, 24/7 background scheduler, real Linux/Nginx/SSL experience | Requires card verification; manual server setup |
-| **Track C: Serverless Containers** | Cloudflare Pages / Firebase Hosting | Google Cloud Run + GCS bucket + Cloud Scheduler | Modern cloud-native stack (IAM, Artifact Registry, serverless scaling) | Requires externalizing `data/` to object storage & moving scheduler out-of-process |
+### GCP Free-Tier Guardrails (Stay at $0)
+- **Region**: Use an Always-Free US region (`us-central1`, `us-east1`, or `us-west1`).
+- **Billing Alert**: Create a GCP Billing Budget Alert at `$1`, `$5`, and `$10` before deploying.
+- **Artifact Registry Cleanup**: Configure a cleanup policy to retain only the most recent 1–2 image versions so storage stays under `0.5 GB`.
+- **Cloud Run Scaling**: Set `--min-instances=0` (scales to zero when idle) and `--max-instances=1` (prevents accidental cost spikes and avoids concurrent writes to the mounted GCS FUSE volume).
 
 ---
 
 ## Phase 1 — Make the Codebase Cloud-Ready
 
-Prepare the application so it has zero hardcoded local assumptions and can run cleanly in any cloud environment.
+Remove hardcoded local assumptions so the app runs cleanly both locally and on GCP.
 
 - [ ] **Externalize Frontend API URL**
   - Update `dashboard/src/services/api.js` to use `import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'`.
   - Add `dashboard/.env.example`.
 - [ ] **Externalize Backend CORS Configuration**
-  - Update `api/main.py` to read allowed origins from a `CORS_ORIGINS` environment variable (comma-separated, defaulting to `http://localhost:5173,http://127.0.0.1:5173`).
-- [ ] **Add Health Check Endpoint**
-  - Add `GET /health` in `api/main.py` returning service & scheduler status for cloud readiness/liveness probes.
+  - Update `api/main.py` to read allowed origins from `CORS_ORIGINS` (comma-separated, defaulting to `http://localhost:5173,http://127.0.0.1:5173`).
+- [ ] **Add Health Check & Scheduler Toggle**
+  - Add `GET /health` in `api/main.py` for Cloud Run startup/liveness probes.
+  - Allow overriding `SCHEDULER.ENABLED` via an environment variable (`SCHEDULER_ENABLED=false` on Cloud Run, since Cloud Scheduler handles scheduled triggers).
 - [ ] **Audit Secrets & LLM Provider Connectivity**
-  - Add a root `.env.example` documenting required variables (`RENNES_API_KEY`, `GEMINI_API_KEY`, `CORS_ORIGINS`, `PORT`).
-  - Verify whether the Ragarenn endpoint (`config.json`) is reachable from public cloud IPs; configure fallback (e.g., Gemini or another free-tier OpenAI-compatible provider) if restricted.
-- [ ] **Handle Long-Running Agent Requests**
-  - Review `/agent/run` timeout behavior (currently 10 minutes in `api.js`) against free-tier reverse proxy timeouts (often 60–100s).
+  - Add root `.env.example` documenting `RENNES_API_KEY`, `GEMINI_API_KEY`, `CORS_ORIGINS`, `SCHEDULER_ENABLED`, and `PORT`.
+  - Verify whether the Ragarenn endpoint (`config.json`) is reachable from GCP public IPs; configure fallback (e.g., Gemini via `utils/src/utils/models/gemini.py`) if IP-restricted.
 
 ---
 
 ## Phase 2 — Containerization & Local Verification
 
-Package the backend and frontend reproducibly using Docker so local and cloud environments match.
+Package the backend into a lean container that matches Cloud Run's contract (`$PORT`, `0.0.0.0`).
 
 - [ ] **Backend `Dockerfile` & `.dockerignore`**
   - Base image: `python:3.11-slim`.
   - Install all 6 local packages (`utils`, `orchestrator`, `data_pipeline`, `data_validation`, `group_identification`, `knowledge_insight`).
   - Start command: `uvicorn api.main:app --host 0.0.0.0 --port ${PORT:-8000}` (no `--reload`).
-- [ ] **Frontend `Dockerfile` (Optional for VM/Compose track)**
-  - Multi-stage build: Node (`npm run build`) -> `nginx:alpine` serving static `dist/` with SPA fallback routing (`try_files $uri /index.html`).
 - [ ] **`docker-compose.yml` for Local Testing**
-  - Run both services together with a mounted volume for `./data` and `.env` injection.
+  - Run backend container locally with `./data` bind-mounted to `/app/data` and `.env` loaded.
   - Smoke-test `/health`, `/attendance/`, `/alerts/*`, `/groups/`, and `/agent/run`.
 
 ---
 
-## Phase 3 — Data Persistence & Scheduler Strategy
+## Phase 3 — GCP Project & Infrastructure Setup
 
-Address the file-based storage (`data/`) and background `EventSchedulerService` before going live.
+Set up the GCP project and free-tier resources in `us-central1`.
 
-- [ ] **Data Initialization**
-  - Ensure `data/` subdirectories (`fetched`, `preprocessed`, `alerted`, `grouped`, `scheduler`, `chats`) are created safely on startup if missing.
-  - Decide persistence strategy based on chosen track:
-    - **VM Track**: Docker named volume / host bind mount + periodic backup.
-    - **PaaS / Cloud Run Track**: Sync `data/` with free-tier object storage (Cloudflare R2 / Supabase Storage / GCS) or re-seed on boot.
-- [ ] **Scheduler Configuration**
-  - Make `SCHEDULER.ENABLED` overridable via environment variable so it can be toggled easily on sleeping/serverless tiers.
+- [ ] **GCP Project & Billing Guardrails**
+  - Create GCP project, enable APIs (`run.googleapis.com`, `artifactregistry.googleapis.com`, `storage.googleapis.com`, `secretmanager.googleapis.com`, `cloudscheduler.googleapis.com`).
+  - Configure Billing Budget Alert (`$1`).
+- [ ] **Storage & Secrets**
+  - Create a GCS bucket in `us-central1` (e.g., `ats-data-<project-id>`) for `/app/data`.
+  - Store `RENNES_API_KEY` (and/or `GEMINI_API_KEY`) in **Secret Manager**.
+- [ ] **Artifact Registry**
+  - Create a Docker repository in `us-central1` with a cleanup policy keeping the latest 2 images.
 
 ---
 
-## Phase 4 — Free-Tier Cloud Deployment
+## Phase 4 — Deploy to GCP (Cloud Run + Firebase Hosting)
 
-Deploy the frontend and backend to the selected free-tier platform(s).
-
-- [ ] **Deploy Backend**
-  - Configure environment secrets (`RENNES_API_KEY` / LLM key, `CORS_ORIGINS`) in the cloud provider's secret manager.
-  - Deploy container and verify `GET /health` and `/docs` over HTTPS.
-- [ ] **Deploy Frontend**
-  - Set `VITE_API_BASE_URL` to the live backend HTTPS URL.
-  - Deploy `dashboard/` and verify end-to-end API calls and CORS headers.
-- [ ] **Verify Full Workflow in Production**
-  - Confirm dashboard pages (Overview, Attendance, Alerts, Groups, Agent Chat) load cleanly.
-  - Run a test query through the Orchestrator and verify memory isolation and sub-agent execution.
+- [ ] **Deploy Backend to Cloud Run**
+  - Build and push Docker image to Artifact Registry.
+  - Deploy to Cloud Run (`us-central1`, `min-instances=0`, `max-instances=1`, `memory=2Gi`, `timeout=600s`).
+  - Mount GCS bucket at `/app/data` via Cloud Run GCS FUSE volume mount.
+  - Inject secrets from Secret Manager and set `SCHEDULER_ENABLED=false` + `CORS_ORIGINS`.
+  - Verify `GET /health` and `/docs` over HTTPS.
+- [ ] **Deploy Frontend to Firebase Hosting**
+  - Add `firebase.json` (public dir: `dashboard/dist`, SPA rewrite `** -> /index.html`).
+  - Build `dashboard/` with `VITE_API_BASE_URL` pointing to the Cloud Run HTTPS URL.
+  - Deploy with `firebase deploy --only hosting`.
+- [ ] **Configure Cloud Scheduler**
+  - Create a Cloud Scheduler job to trigger the backend pipeline endpoint on schedule (replacing the in-process polling loop).
+- [ ] **End-to-End Production Verification**
+  - Verify Overview, Attendance, Alerts, Groups, and Agent Chat in the live Firebase URL.
+  - Confirm `data/` persists in the GCS bucket across Cloud Run cold starts.
 
 ---
 
 ## Phase 5 — CI/CD, Observability & Hardening
 
-Turn the deployment into a production-grade portfolio setup.
-
 - [ ] **CI/CD Pipeline (GitHub Actions)**
-  - Workflow on PR/push: lint frontend (`npm run lint`), build frontend (`npm run build`), build backend Docker image, and run basic API smoke tests.
-  - Auto-deploy on merge to `main`.
-- [ ] **Monitoring & Uptime**
-  - Set up free uptime monitoring (e.g., UptimeRobot) pinging `/health`.
-  - Inspect structured application logs in the cloud provider dashboard.
+  - On PR: lint & build `dashboard/`, build backend Docker image.
+  - On merge to `main`: authenticate via Workload Identity Federation (keyless), push image to Artifact Registry, deploy Cloud Run, and deploy Firebase Hosting.
+- [ ] **Observability**
+  - Inspect Cloud Run logs in **Cloud Logging** and set up basic error/latency alerts in **Cloud Monitoring**.
 - [ ] **Security Hardening**
-  - Restrict `CORS_ORIGINS` strictly to the deployed frontend domain.
-  - Confirm no `.env`, API keys, or sensitive `data/` files are committed to Git.
-  - Enforce HTTPS end-to-end.
+  - Lock `CORS_ORIGINS` strictly to the Firebase Hosting domain.
+  - Protect any scheduler trigger endpoint with an auth token or Cloud Run IAM (`OIDC` token from Cloud Scheduler).
+  - Verify no `.env` or sensitive `data/` files are tracked in Git.
 
 ---
 
 ## Progress Log
 
-- **Branch created**: `feat/cloud-deployment`
-- **Status**: Initial phased plan drafted as reference. Next step: choose deployment track (Track A, B, or C) and begin Phase 1.
+- **Branch**: `feat/cloud-deployment`
+- **Selected Track**: GCP Always Free (**Cloud Run + GCS FUSE + Firebase Hosting + Cloud Scheduler + Secret Manager**)
+- **Next Step**: Execute **Phase 1** (cloud-ready codebase changes).
