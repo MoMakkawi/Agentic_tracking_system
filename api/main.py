@@ -80,10 +80,17 @@ app = FastAPI(
 )
 
 
-# Enable CORS
+# Enable CORS (comma-separated origins via CORS_ORIGINS env var)
+_default_cors_origins = "http://localhost:5173,http://127.0.0.1:5173"
+_cors_origins = [
+    origin.strip().rstrip("/")
+    for origin in os.getenv("CORS_ORIGINS", _default_cors_origins).split(",")
+    if origin.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -97,16 +104,29 @@ app.include_router(agent_router, prefix="/agent", tags=["Agent"])
 app.include_router(chat_router, prefix="/chat", tags=["Chat"])
 app.include_router(analytics_router, prefix="/analytics", tags=["Analytics"])
 
+
+@app.get("/health", tags=["System"])
+async def health_check():
+    """Health check endpoint for cloud readiness and liveness probes."""
+    return {
+        "status": "ok",
+        "scheduler": scheduler.get_status(),
+    }
+
+
 def run_server():
     load_config()
 
     import uvicorn
 
+    port = int(os.getenv("PORT", "8000"))
+    reload = os.getenv("UVICORN_RELOAD", "true").strip().lower() in ("1", "true", "yes", "on")
+
     uvicorn.run(
         "api.main:app",
         host="0.0.0.0",
-        port=8000,
-        reload=True
+        port=port,
+        reload=reload
     )
 
 if __name__ == "__main__":

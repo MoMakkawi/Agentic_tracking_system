@@ -12,6 +12,7 @@ Key Features:
 """
 
 import asyncio
+import os
 from typing import Set, List, Dict, Any, Optional
 
 from utils import logger, load_config, get_config, IcsRepository, TimestampHelper, JsonRepository
@@ -33,10 +34,14 @@ class EventSchedulerService:
         self._config = get_config()
         self._scheduler_config = self._config.SCHEDULER
         
-        # Configuration
+        # Configuration (SCHEDULER_ENABLED env var overrides config.json)
         self.poll_interval = self._scheduler_config.POLL_INTERVAL_SECONDS
         self.trigger_window = self._scheduler_config.TRIGGER_WINDOW_SECONDS
-        self.enabled = self._scheduler_config.ENABLED
+        env_enabled = os.getenv("SCHEDULER_ENABLED")
+        if env_enabled is not None:
+            self.enabled = env_enabled.strip().lower() in ("1", "true", "yes", "on")
+        else:
+            self.enabled = self._scheduler_config.ENABLED
         
         # State & Repositories
         self.state_repo = JsonRepository(self._scheduler_config.PERSIST_FILE)

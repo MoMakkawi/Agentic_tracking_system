@@ -1,4 +1,7 @@
-/.env
+.env
 /data
 /logs
 /dashboard/node_modules
+/AGENTS.md
+.env.*
+!.env.example

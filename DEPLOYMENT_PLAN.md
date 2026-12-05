@@ -27,16 +27,17 @@ This document is the phased reference roadmap for deploying the **Agentic Tracki
 
 Remove hardcoded local assumptions so the app runs cleanly both locally and on GCP.
 
-- [ ] **Externalize Frontend API URL**
+- [x] **Externalize Frontend API URL**
   - Update `dashboard/src/services/api.js` to use `import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'`.
   - Add `dashboard/.env.example`.
-- [ ] **Externalize Backend CORS Configuration**
+- [x] **Externalize Backend CORS Configuration**
   - Update `api/main.py` to read allowed origins from `CORS_ORIGINS` (comma-separated, defaulting to `http://localhost:5173,http://127.0.0.1:5173`).
-- [ ] **Add Health Check & Scheduler Toggle**
+- [x] **Add Health Check & Scheduler Toggle**
   - Add `GET /health` in `api/main.py` for Cloud Run startup/liveness probes.
   - Allow overriding `SCHEDULER.ENABLED` via an environment variable (`SCHEDULER_ENABLED=false` on Cloud Run, since Cloud Scheduler handles scheduled triggers).
-- [ ] **Audit Secrets & LLM Provider Connectivity**
-  - Add root `.env.example` documenting `RENNES_API_KEY`, `GEMINI_API_KEY`, `CORS_ORIGINS`, `SCHEDULER_ENABLED`, and `PORT`.
+- [x] **Audit Secrets & Env Templates**
+  - Add root `.env.example` documenting `RENNES_API_KEY`, `GOOGLE_API_KEY`, `ICS_URL`, `CORS_ORIGINS`, `SCHEDULER_ENABLED`, `PORT`, and `UVICORN_RELOAD`.
+- [ ] **Verify LLM Provider Connectivity from Cloud** *(during Phase 4 deploy)*
   - Verify whether the Ragarenn endpoint (`config.json`) is reachable from GCP public IPs; configure fallback (e.g., Gemini via `utils/src/utils/models/gemini.py`) if IP-restricted.
 
 ---
@@ -108,4 +109,5 @@ Set up the GCP project and free-tier resources in `us-central1`.
 
 - **Branch**: `feat/cloud-deployment`
 - **Selected Track**: GCP Always Free (**Cloud Run + GCS FUSE + Firebase Hosting + Cloud Scheduler + Secret Manager**)
-- **Next Step**: Execute **Phase 1** (cloud-ready codebase changes).
+- **Phase 1**: Completed cloud-ready code changes (`VITE_API_BASE_URL`, `CORS_ORIGINS`, `GET /health`, `SCHEDULER_ENABLED`, `.env.example` templates).
+- **Next Step**: Execute **Phase 2** (Dockerize backend & verify locally with `docker-compose`).
